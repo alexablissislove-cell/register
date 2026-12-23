@@ -25,6 +25,8 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  fetch-depth: 2
 
             - run: npm ci
 
@@ -32,13 +34,19 @@ jobs:
               if: github.event_name == 'pull_request'
               env:
                   GH_TOKEN: ${{ github.token }}
-                  PR: ${{ github.event.pull_request.number }}
+                  PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+                  PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+                  PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+                  PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
               run: |
-                  echo "PR_AUTHOR=${{ github.event.pull_request.user.login }}" >> "$GITHUB_ENV"
-                  echo "PR_AUTHOR_ID=${{ github.event.pull_request.user.id }}" >> "$GITHUB_ENV"
-                  echo "PR_LABELS=$(gh pr view ${{ github.event.pull_request.number }} --json labels --jq '[.labels[].name]')" >> "$GITHUB_ENV"
-                  echo "CHANGED_FILES=$(gh api --jq '[.[] | select(.status != "removed") | .filename]' "repos/${{ github.repository }}/pulls/$PR/files")" >> "$GITHUB_ENV"
-                  echo "DELETED_FILES=$(gh api --jq '[.[] | select(.status == "removed") | {name: .filename, data: .patch}]' "repos/${{ github.repository }}/pulls/$PR/files")" >> "$GITHUB_ENV"
+                  echo "PR_AUTHOR=$PR_AUTHOR" >> "$GITHUB_ENV"
+                  echo "PR_AUTHOR_ID=$PR_AUTHOR_ID" >> "$GITHUB_ENV"
+                  echo "PR_LABELS=$PR_LABELS" >> "$GITHUB_ENV"
+                  PR_MERGE_BASE_SHA=$(gh api --jq '.merge_base_commit.sha' "repos/$GITHUB_REPOSITORY/compare/$PR_BASE_SHA...$PR_HEAD_SHA")
+                  echo "PR_MERGE_BASE_SHA=$PR_MERGE_BASE_SHA" >> "$GITHUB_ENV"
+                  git fetch --no-tags --depth=1 origin "$PR_MERGE_BASE_SHA"
+                  node util/pr-changes.cjs
 
             - uses: gacts/install-dnscontrol@f57e617cf52ee0c25df830201d9ada2ce69679f3 # v1.3.5
               if: github.event_name == 'pull_request' && contains(fromJson(env.CHANGED_FILES), 'dnsconfig.js')

@@ -1,8 +1,14 @@
 import t from "ava";
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import fs from "fs-extra";
+import os from "node:os";
 import path from "path";
 
 import trustedUsers from "../util/trusted.json" with { type: "json" };
+
+const require = createRequire(import.meta.url);
+const { getPrChanges } = require("../util/pr-changes.cjs");
 
 const requiredEnvVars = ["PR_AUTHOR", "PR_AUTHOR_ID"];
 
@@ -78,4 +84,67 @@ t("Users can only update their own subdomains", (t) => {
     }
 
     t.pass();
+});
+
+t("PR changed-file inputs stay pinned when the branch advances", (t) => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pr-changes-"));
+    const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    const writeFile = (filename, contents) => {
+        const filepath = path.join(cwd, filename);
+        fs.ensureDirSync(path.dirname(filepath));
+        fs.writeFileSync(filepath, contents);
+    };
+    const commit = (message) => {
+        git("add", "--all");
+        git("commit", "-m", message);
+        return git("rev-parse", "HEAD");
+    };
+
+    try {
+        git("init", "-q");
+        git("config", "user.name", "Test User");
+        git("config", "user.email", "test@example.com");
+
+        const removedDomain = JSON.stringify(
+            { owner: { username: "old-owner" }, records: { CNAME: "example.com" } },
+            null,
+            2
+        );
+        writeFile("domains/edited.json", '{"owner":{"username":"test-user"},"records":{"A":["1.1.1.1"]}}\n');
+        writeFile("domains/removed.json", `${removedDomain}\n`);
+        writeFile("domains/renamed.json", '{"owner":{"username":"test-user"},"records":{"A":["2.2.2.2"]}}\n');
+        writeFile("dnsconfig.js", "const version = 1;\n");
+        const mergeBaseSha = commit("base");
+
+        writeFile("domains/edited.json", '{"owner":{"username":"test-user"},"records":{"A":["8.8.8.8"]}}\n');
+        writeFile("domains/added.json", '{"owner":{"username":"test-user"},"records":{"A":["9.9.9.9"]}}\n');
+        fs.moveSync(path.join(cwd, "domains/renamed.json"), path.join(cwd, "domains/renamed-new.json"));
+        fs.removeSync(path.join(cwd, "domains/removed.json"));
+        writeFile("dnsconfig.js", "const version = 2;\n");
+        const eventHeadSha = commit("event head");
+
+        writeFile("domains/later.json", '{"owner":{"username":"test-user"},"records":{"A":["4.4.4.4"]}}\n');
+        commit("later PR update");
+
+        const changes = getPrChanges(mergeBaseSha, eventHeadSha, cwd);
+        t.deepEqual(changes.changedFiles.sort(), [
+            "dnsconfig.js",
+            "domains/added.json",
+            "domains/edited.json",
+            "domains/renamed-new.json"
+        ]);
+        t.deepEqual(
+            changes.deletedFiles.map((file) => file.name),
+            ["domains/removed.json"]
+        );
+
+        const restoredDeletedJson = changes.deletedFiles[0].data
+            .split("\n")
+            .filter((line) => line.startsWith("-") && !line.startsWith("---"))
+            .map((line) => line.substring(1))
+            .join("\n");
+        t.deepEqual(JSON.parse(restoredDeletedJson), JSON.parse(removedDomain));
+    } finally {
+        fs.removeSync(cwd);
+    }
 });
